@@ -36,9 +36,9 @@ concurrency:
 
 env:
   ARCH: arm64
-  KERNEL_REPO: https://github.com/AkiHaza/android_kernel_oneplus_sm8650.git
+  KERNEL_REPO: https://github.com/yaap/kernel_oneplus_sm8650.git
   KERNEL_REF: seventeen
-  MODULES_REPO: https://github.com/AkiHaza/android_kernel_oneplus_sm8650-modules.git
+  MODULES_REPO: https://github.com/yaap/kernel_oneplus_sm8650-modules.git
   MODULES_REF: seventeen
   TOOLCHAIN_URL: https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz
   KSU_REF: main
