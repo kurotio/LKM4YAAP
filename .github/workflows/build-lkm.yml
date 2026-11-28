@@ -26,6 +26,9 @@ on:
         required: false
         default: true
         type: boolean
+  schedule:
+    # UTC 20:00 = 北京时间次日 04:00
+    - cron: '0 20 * * *'
 
 permissions:
   contents: write
@@ -48,8 +51,37 @@ env:
   BACKSLASHXX_REF: master
 
 jobs:
+  check:
+    name: Check upstream changes
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.diff.outputs.should_build }}
+    steps:
+      - name: Check YAAP kernel and modules updates
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          k_sha="$(git ls-remote --exit-code "$KERNEL_REPO" "refs/heads/$KERNEL_REF" | awk 'NR == 1 { print substr($1, 1, 12) }')"
+          m_sha="$(git ls-remote --exit-code "$MODULES_REPO" "refs/heads/$MODULES_REF" | awk 'NR == 1 { print substr($1, 1, 12) }')"
+          last_body="$(gh release view --repo "${{ github.repository }}" --json body -q .body 2>/dev/null || true)"
+          if grep -Fq "$k_sha" <<< "$last_body" && grep -Fq "$m_sha" <<< "$last_body"; then
+            echo "No YAAP updates ($k_sha / $m_sha); skipping scheduled build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Detected YAAP update ($k_sha / $m_sha); starting build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   metadata:
     name: Resolve release metadata
+    needs: check
+    if: ${{ needs.check.outputs.should_build == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.metadata.outputs.tag }}
@@ -107,15 +139,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libdw-dev libelf-dev libssl-dev pahole \
-            binutils cpio kmod lz4 rsync python3 python3-pip git jq xz-utils
+            binutils cpio kmod lz4 rsync python3 python3-pip git jq xz-utils ccache
+
+      - name: Cache YAAP clang-r596125
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: floran-clang-r596125
 
       - name: Download YAAP clang-r596125
         run: |
           set -euxo pipefail
-          mkdir -p "$RUNNER_TEMP/toolchain"
-          curl --fail --location --retry 5 --retry-all-errors \
-            "$TOOLCHAIN_URL" -o "$RUNNER_TEMP/clang.tar.gz"
-          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          if [ "${{ steps.clang-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/toolchain"
+            curl --fail --location --retry 5 --retry-all-errors \
+              "$TOOLCHAIN_URL" -o "$RUNNER_TEMP/clang.tar.gz"
+            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          fi
           clang_bin="$(find "$RUNNER_TEMP/toolchain" -path '*/bin/clang' \( -type f -o -type l \) -print -quit)"
           test -n "$clang_bin" -a -x "$clang_bin"
           dirname "$clang_bin" >> "$GITHUB_PATH"
@@ -163,7 +204,7 @@ jobs:
 
       - name: Prepare YAAP kernel configuration
         env:
-          MODULE_SIG_PROTECT: ${{ inputs.module_sig_protect }}
+          MODULE_SIG_PROTECT: ${{ inputs.module_sig_protect || 'y' }}
         run: |
           set -euxo pipefail
           export PATH="$CLANG_BIN:$PATH"
@@ -232,15 +273,27 @@ jobs:
           grep -E '^(CONFIG_(KPROBES|JUMP_LABEL|MODULES|MODULE_UNLOAD|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|KALLSYMS|KALLSYMS_ALL|TRIM_UNUSED_KSYMS|CFI_CLANG|LTO_CLANG_THIN|DEBUG_INFO_BTF|EXT4_FS|HAVE_SYSCALL_TRACEPOINTS|SECURITY_SELINUX|SECCOMP|SECCOMP_FILTER))=' \
             "$RUNNER_TEMP/yaap-out/.config" | tee "$RUNNER_TEMP/yaap-config.txt"
 
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: yaap-ccache-${{ steps.source.outputs.kernel_commit }}
+          restore-keys: |
+            yaap-ccache-
+
       - name: Build YAAP kernel symbols
         id: kernel_build
         run: |
           set -euxo pipefail
           export PATH="$CLANG_BIN:$PATH"
+          ccache -M 3G
+          ccache -o compression=true
+          ccache -z
           make -C "$KERNEL_DIR" O="$RUNNER_TEMP/yaap-out" ARCH="$ARCH" \
-            LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image modules
+            LLVM=1 LLVM_IAS=1 CC="ccache clang" -j"$(nproc)" Image modules
           make -C "$KERNEL_DIR" O="$RUNNER_TEMP/yaap-out" ARCH="$ARCH" \
             LLVM=1 LLVM_IAS=1 modules_prepare
+          ccache -s
           test -s "$RUNNER_TEMP/yaap-out/Module.symvers"
           test -s "$RUNNER_TEMP/yaap-out/vmlinux"
           test -s "$RUNNER_TEMP/yaap-out/include/config/kernel.release"
@@ -359,13 +412,22 @@ jobs:
         with:
           swap-size-gb: 16
 
+      - name: Cache YAAP clang-r596125
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: floran-clang-r596125
+
       - name: Download YAAP clang-r596125
         run: |
           set -euxo pipefail
-          mkdir -p "$RUNNER_TEMP/toolchain"
-          curl --fail --location --retry 5 --retry-all-errors \
-            "$TOOLCHAIN_URL" -o "$RUNNER_TEMP/clang.tar.gz"
-          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          if [ "${{ steps.clang-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/toolchain"
+            curl --fail --location --retry 5 --retry-all-errors \
+              "$TOOLCHAIN_URL" -o "$RUNNER_TEMP/clang.tar.gz"
+            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          fi
           clang_bin="$(find "$RUNNER_TEMP/toolchain" -path '*/bin/clang' \( -type f -o -type l \) -print -quit)"
           test -n "$clang_bin" -a -x "$clang_bin"
           echo "CLANG_BIN=$(dirname "$clang_bin")" >> "$GITHUB_ENV"
@@ -446,7 +508,7 @@ jobs:
       - name: Patch backslashxx ARM64 sucompat fallback
         if: ${{ matrix.variant == 'backslashxx' }}
         env:
-          BACKSLASHXX_BRANCH_LINK: ${{ inputs.backslashxx_branch_link }}
+          BACKSLASHXX_BRANCH_LINK: ${{ github.event_name == 'schedule' || inputs.backslashxx_branch_link }}
         run: |
           set -euxo pipefail
           patch_file="$GITHUB_WORKSPACE/patches/backslashxx/0001-preserve-sucompat-syscall-fallback.patch"
@@ -510,7 +572,7 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           MODULE_DIR: ${{ matrix.module_dir }}
           MODULE_FILE: ${{ matrix.module_file }}
-          BACKSLASHXX_BRANCH_LINK: ${{ inputs.backslashxx_branch_link }}
+          BACKSLASHXX_BRANCH_LINK: ${{ github.event_name == 'schedule' || inputs.backslashxx_branch_link }}
         run: |
           set -euxo pipefail
           export PATH="$CLANG_BIN:$PATH"
@@ -597,7 +659,7 @@ jobs:
           KERNEL_COMMIT: ${{ needs.kernel.outputs.kernel_commit }}
           MODULES_COMMIT: ${{ needs.kernel.outputs.modules_commit }}
           KERNEL_RELEASE: ${{ needs.kernel.outputs.kernel_release }}
-          MODULE_SIG_PROTECT: ${{ inputs.module_sig_protect }}
+          MODULE_SIG_PROTECT: ${{ inputs.module_sig_protect || 'y' }}
         run: |
           set -euxo pipefail
           package="$RUNNER_TEMP/package"
@@ -658,11 +720,11 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub release
-        if: ${{ inputs.publish_release }}
+        if: ${{ github.event_name == 'schedule' || inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.metadata.outputs.tag }}
-          name: Frieren Kernel Release
+          name: YAAP LKM ${{ needs.metadata.outputs.tag }}
           body_path: ${{ runner.temp }}/release-notes.md
           files: |
             ${{ runner.temp }}/package/*.ko
