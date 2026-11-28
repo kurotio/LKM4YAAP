@@ -38,7 +38,7 @@ env:
   KERNEL_REF: seventeen
   MODULES_REPO: https://github.com/yaap/kernel_oneplus_sm8650-modules.git
   MODULES_REF: seventeen
-  TOOLCHAIN_URL: https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz
+  TOOLCHAIN_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz
   KSU_REF: main
   KSU_NEXT_REF: dev
   BAKASU_REF: main
@@ -131,7 +131,7 @@ jobs:
       kernel_release: ${{ steps.kernel_build.outputs.kernel_release }}
     steps:
       - name: Checkout workflow
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
@@ -158,10 +158,10 @@ jobs:
 
       - name: Cache YAAP clang-r596125
         id: clang-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/toolchain
-          key: floran-clang-r596125
+          key: aosp-clang-r596125
 
       - name: Download YAAP clang-r596125
         run: |
@@ -289,7 +289,7 @@ jobs:
             "$RUNNER_TEMP/yaap-out/.config" | tee "$RUNNER_TEMP/yaap-config.txt"
 
       - name: Cache ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.ccache
           key: yaap-ccache-${{ steps.source.outputs.kernel_commit }}
@@ -351,7 +351,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/yaap-kernel-context.tar.gz" yaap-out
 
       - name: Upload prepared kernel context
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: yaap-kernel-context
           path: |
@@ -362,7 +362,7 @@ jobs:
           retention-days: 3
 
       - name: Upload kernel diagnostics
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: yaap-kernel-diagnostics
           path: ${{ runner.temp }}/yaap-config.txt
@@ -410,7 +410,7 @@ jobs:
             module_file: kernelsu.ko
     steps:
       - name: Checkout workflow
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
@@ -429,10 +429,10 @@ jobs:
 
       - name: Cache YAAP clang-r596125
         id: clang-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/toolchain
-          key: floran-clang-r596125
+          key: aosp-clang-r596125
 
       - name: Download YAAP clang-r596125
         run: |
@@ -448,7 +448,7 @@ jobs:
           echo "CLANG_BIN=$(dirname "$clang_bin")" >> "$GITHUB_ENV"
 
       - name: Download prepared kernel context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: yaap-kernel-context
           path: ${{ runner.temp }}/kernel-artifact
@@ -591,7 +591,7 @@ jobs:
             > "$RUNNER_TEMP/variant-package/$VARIANT.json"
 
       - name: Upload selected LKM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: yaap-lkm-${{ needs.metadata.outputs.tag }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/variant-package
@@ -605,14 +605,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download successful LKM artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: yaap-lkm-${{ needs.metadata.outputs.tag }}-*
           path: ${{ runner.temp }}/variants
           merge-multiple: true
 
       - name: Download kernel diagnostics
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: yaap-kernel-diagnostics
           path: ${{ runner.temp }}/kernel-diagnostics
@@ -676,7 +676,7 @@ jobs:
           cat "$package/SHA256SUMS"
 
       - name: Upload combined LKM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: yaap-lkm-${{ needs.metadata.outputs.tag }}
           path: ${{ runner.temp }}/package
